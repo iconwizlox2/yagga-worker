@@ -1,0 +1,8 @@
+# Yagga FX worker dependencies (PINNED, Windows-friendly).
+# Do NOT add packages at runtime. Only install exactly what is listed here.
+requests==2.32.3
+python-dotenv==1.0.1
+psutil==6.0.0
+mss==9.0.1
+pygetwindow==0.0.9
+Pillow==10.4.0
