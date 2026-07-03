@@ -36,22 +36,32 @@ import config
 
 
 def _prompt(text: str, default: str = "") -> str:
-    """Prompt the user, returning the entered value or the default."""
+    """Prompt the user, returning the entered value or the default.
+
+    In a NON-interactive context (no TTY — e.g. run by the installer or a
+    Scheduled Task) we never block on input(); we return the default instead.
+    This is what prevents the "stuck at the URL prompt" hang.
+    """
+    try:
+        interactive = sys.stdin is not None and sys.stdin.isatty()
+    except Exception:
+        interactive = False
+    if not interactive:
+        return default
     suffix = " [{}]".format(default) if default else ""
     try:
         value = input("{}{}: ".format(text, suffix)).strip()
-    except EOFError:
+    except (EOFError, KeyboardInterrupt):
         value = ""
     return value or default
 
 
 def _resolve_website_url() -> str:
-    """Determine the website URL from env/config, prompting if needed."""
-    url = config.WEBSITE_URL
-    default = url or "https://www.yagga08.com"
-    # If it is already set via .env, keep it but let the user confirm/override.
-    entered = _prompt("Website URL", default)
-    return entered.rstrip("/")
+    """Determine the website URL. Prefer .env/config; only prompt if unset."""
+    if config.WEBSITE_URL:
+        # Already configured via worker/.env — use it directly, no prompt.
+        return config.WEBSITE_URL
+    return _prompt("Website URL", "https://www.yagga08.com").rstrip("/")
 
 
 def _resolve_code() -> str:

@@ -28,7 +28,7 @@ param(
     # Where to clone the repo if the local worker/ folder is not present.
     [string]$TargetDir = (Join-Path $env:USERPROFILE "yagga"),
     # Git repository used only when a local worker/ folder is not found.
-    [string]$RepoUrl = "https://github.com/iconwizlox2/yagga-worker.git",
+    [string]$RepoUrl = "https://github.com/iconwizlox2/yagga.git",
     # Name of the Scheduled Task.
     [string]$TaskName = "YaggaWorker"
 )
@@ -134,6 +134,7 @@ Write-Section "Setting up the Python environment"
 
 $venvDir = Join-Path $workerDir ".venv"
 $venvPython = Join-Path $venvDir "Scripts\python.exe"
+$venvPythonw = Join-Path $venvDir "Scripts\pythonw.exe"  # windowless python (background)
 
 if (Test-Path $venvPython) {
     Write-Ok "Virtual environment already exists (.venv)"
@@ -219,28 +220,58 @@ if ([string]::IsNullOrWhiteSpace($pairCode)) {
 }
 
 # --------------------------------------------------------------------------- #
-# 6. Optional Scheduled Task (start at logon)
+# 6. Background install (Scheduled Task: start at logon, hidden, auto-restart)
 # --------------------------------------------------------------------------- #
-Write-Section "Auto-start at logon (optional)"
-$answer = Read-Host "Register a Windows Scheduled Task so the worker starts at logon? (y/N)"
-if ($answer -match '^(y|yes)$') {
-    $workerScript = Join-Path $workerDir "worker.py"
-    # Run the venv python on the worker script, from the worker folder.
-    $taskCmd = "`"$venvPython`" `"$workerScript`""
-    try {
-        # /F overwrites an existing task, keeping this idempotent.
-        schtasks /Create /SC ONLOGON /TN $TaskName /TR $taskCmd /RL LIMITED /F | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            Write-Ok "Scheduled Task '$TaskName' created (runs at logon)."
-            Write-Info "Remove it later with: schtasks /Delete /TN `"$TaskName`" /F"
-        } else {
-            Write-Warn2 "Could not create the Scheduled Task (exit $LASTEXITCODE)."
-        }
-    } catch {
-        Write-Warn2 "Could not create the Scheduled Task: $($_.Exception.Message)"
-    }
-} else {
+Write-Section "Run in the background (recommended)"
+Write-Info "This registers a Windows Scheduled Task so the worker starts"
+Write-Info "automatically at logon, runs hidden (no window), and restarts itself"
+Write-Info "if it ever stops. Install once and you never open anything again."
+$answer = Read-Host "Install the background worker now? (Y/n)"
+if ($answer -match '^(n|no)$') {
     Write-Info "Skipped. The worker will only run when you start it manually."
+} else {
+    $workerScript = Join-Path $workerDir "worker.py"
+    # Prefer pythonw.exe so there is no console window in the background.
+    $runExe = if (Test-Path $venvPythonw) { $venvPythonw } else { $venvPython }
+    $markerPath = Join-Path $workerDir ".background_installed"
+    $registered = $false
+    try {
+        $action    = New-ScheduledTaskAction -Execute $runExe -Argument "worker.py" -WorkingDirectory $workerDir
+        $trigger   = New-ScheduledTaskTrigger -AtLogOn
+        $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+                        -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+                        -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+        $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
+            -Settings $settings -Principal $principal -Force -ErrorAction Stop | Out-Null
+        $registered = $true
+        Write-Ok "Background task '$TaskName' registered (starts at logon, auto-restarts)."
+    } catch {
+        Write-Warn2 "Modern task registration failed: $($_.Exception.Message)"
+        Write-Info  "Falling back to a basic logon task ..."
+        try {
+            # Backslash-escape the inner quotes so schtasks receives them intact
+            # even when the path contains spaces (e.g. C:\Users\John Smith\...).
+            $taskCmd = '\"' + $runExe + '\" \"' + $workerScript + '\"'
+            schtasks /Create /SC ONLOGON /TN $TaskName /TR $taskCmd /RL LIMITED /F | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $registered = $true
+                Write-Ok "Background task '$TaskName' created (basic logon task)."
+            } else {
+                Write-Warn2 "Could not create the Scheduled Task (exit $LASTEXITCODE)."
+            }
+        } catch {
+            Write-Warn2 "Could not create the Scheduled Task: $($_.Exception.Message)"
+        }
+    }
+    if ($registered) {
+        # Marker file: the worker reads this and reports backgroundInstalled=true
+        # to the website dashboard.
+        try {
+            Set-Content -Path $markerPath -Value ((Get-Date).ToString("s") + " " + $TaskName) -Encoding ASCII
+        } catch { }
+        Write-Info "Manage it later with: .\status-worker.ps1 / .\restart-worker.ps1 / .\uninstall-worker.ps1"
+    }
 }
 
 # --------------------------------------------------------------------------- #
@@ -256,11 +287,16 @@ Write-Host ""
 Write-Ok "Setup complete."
 Write-Host ""
 
-# Launch in a new window so this installer can finish cleanly.
+# Launch now so it's running immediately (hidden if pythonw is available).
 $workerScript = Join-Path $workerDir "worker.py"
 try {
-    Start-Process -FilePath $venvPython -ArgumentList "`"$workerScript`"" -WorkingDirectory $workerDir
-    Write-Ok "Worker launched in a new window."
+    if (Test-Path $venvPythonw) {
+        Start-Process -FilePath $venvPythonw -ArgumentList "worker.py" -WorkingDirectory $workerDir -WindowStyle Hidden
+        Write-Ok "Worker launched in the background (hidden)."
+    } else {
+        Start-Process -FilePath $venvPython -ArgumentList "`"$workerScript`"" -WorkingDirectory $workerDir
+        Write-Ok "Worker launched in a new window."
+    }
 } catch {
     Write-Warn2 "Could not auto-launch the worker. Start it manually:"
     Write-Info  "    `"$venvPython`" worker.py"

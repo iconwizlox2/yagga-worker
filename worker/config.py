@@ -99,6 +99,35 @@ else:
 # main loop never blocks for long on a dead network.
 HTTP_TIMEOUT = (10, 20)
 
+# Local memory (SQLite) lives beside the token file inside the worker folder.
+_memory_file_raw = _get_str("MEMORY_FILE") or "worker_memory.sqlite"
+if os.path.isabs(_memory_file_raw):
+    MEMORY_FILE = _memory_file_raw
+else:
+    MEMORY_FILE = os.path.join(BASE_DIR, _memory_file_raw)
+
+# How often (seconds) the background loop refreshes each watched market into
+# local memory. Kept well above the heartbeat so we never spam the backend.
+MONITOR_SECONDS = _get_int("MONITOR_SECONDS", 300)
+if MONITOR_SECONDS < 60:
+    MONITOR_SECONDS = 60
+
+# Fallback market whitelist. The backend is authoritative and sends the live
+# allow-list on every heartbeat; this is only used before the first heartbeat.
+ALLOWED_MARKETS = ("XAUUSD", "BTCUSD", "NAS100")
+
+# Marker file the installer writes when it registers the worker as a Windows
+# background task. Only used to report backgroundInstalled=true to the dashboard.
+BACKGROUND_MARKER = os.path.join(BASE_DIR, ".background_installed")
+
+
+def is_background_installed() -> bool:
+    """True if the installer registered this worker as a background task."""
+    try:
+        return os.path.isfile(BACKGROUND_MARKER)
+    except Exception:
+        return False
+
 
 def require_website_url() -> str:
     """Return WEBSITE_URL or raise a clear error if it is missing.
@@ -121,5 +150,8 @@ def summary() -> dict:
         "websiteUrl": WEBSITE_URL or "(unset)",
         "deviceName": DEVICE_NAME,
         "heartbeatSeconds": HEARTBEAT_SECONDS,
+        "monitorSeconds": MONITOR_SECONDS,
         "tokenFile": TOKEN_FILE,
+        "memoryFile": MEMORY_FILE,
+        "backgroundInstalled": is_background_installed(),
     }

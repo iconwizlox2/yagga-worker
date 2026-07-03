@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+worker_memory.sqlite
+worker_memory.sqlite-*
+.background_installed

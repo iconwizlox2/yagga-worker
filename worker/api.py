@@ -241,3 +241,15 @@ def send_log(level: str, message: str) -> Dict[str, Any]:
         level = "info"
     body = {"level": level, "message": message}
     return _post("/api/worker/logs", body, auth=True)
+
+
+def get_market(symbol: str) -> Dict[str, Any]:
+    """POST /api/worker/market (Bearer). Ask the backend for a market's live
+    price. Twelve Data stays server-side — the worker sends only a symbol and
+    never sees any API key. The backend rejects anything outside the whitelist.
+
+    On success: {"ok": True, "market": "BTCUSD", "price": 12345.6,
+                 "symbol": "BTC/USD", "at": "...", "source": "twelve_data"}
+    On rejection: {"ok": False, "rejected": True, "error": "..."}
+    """
+    return _post("/api/worker/market", {"symbol": symbol}, auth=True)

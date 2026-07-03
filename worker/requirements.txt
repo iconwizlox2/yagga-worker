@@ -1,8 +1,16 @@
-# Yagga FX worker dependencies (PINNED, Windows-friendly).
-# Do NOT add packages at runtime. Only install exactly what is listed here.
-requests==2.32.3
-python-dotenv==1.0.1
-psutil==6.0.0
-mss==9.0.1
-pygetwindow==0.0.9
-Pillow==10.4.0
+# Yagga FX worker dependencies. Minimum versions (not exact pins) so pip can
+# grab prebuilt wheels for whatever Python version is installed — including very
+# new releases where an exact-pinned version has no wheel yet. Do NOT add other
+# packages at runtime.
+requests>=2.31
+python-dotenv>=1.0
+psutil>=5.9
+mss>=9.0
+pygetwindow>=0.0.9
+
+# Pillow is OPTIONAL and intentionally NOT required. Screenshots work without
+# it (the worker encodes PNG directly via mss.tools). Installing Pillow only
+# switches screenshots to smaller JPEGs. It is left out of the hard
+# requirements because some brand-new Python versions have no Pillow wheel yet,
+# and a failed Pillow build must never block the whole worker install.
+# To enable JPEG screenshots (optional):  pip install Pillow

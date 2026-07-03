@@ -112,19 +112,93 @@ def _reexec() -> None:
 # One heartbeat cycle
 # --------------------------------------------------------------------------- #
 
+def _open_memory():
+    """Return the local memory instance, or None if it can't be opened."""
+    try:
+        import memory
+
+        return memory.open_memory()
+    except Exception:
+        return None
+
+
+def _run_one_task(task: Dict[str, Any], state: Dict[str, Any]) -> None:
+    """Execute a single backend task and post its result. Never raises."""
+    if not isinstance(task, dict):
+        return
+    task_id = task.get("id")
+    task_type = task.get("type", "?")
+    if not isinstance(task_id, str) or not task_id:
+        log("warn", "Skipping task with no id (type={})".format(task_type))
+        return
+
+    log("info", "Executing task {} (type={})".format(task_id, task_type))
+    status, result, error = tasks.execute_task(task, state)
+
+    if status == "failed":
+        log("warn", "Task {} failed: {}".format(task_id, error or "unknown"), forward=True)
+
+    res = api.report_result(task_id, status, result=result, error=error)
+    if not res.get("ok"):
+        log("warn", "Could not post result for {}: {}".format(task_id, res.get("error", "unknown")))
+    else:
+        log("info", "Result posted for {} ({})".format(task_id, status))
+
+
+def _monitor_watched(state: Dict[str, Any]) -> None:
+    """Refresh each watched market into local memory on a cooldown. Records
+    only — it NEVER sends Telegram (confirmed signals are the backend's job).
+    """
+    if state.get("paused"):
+        return
+    watched = state.get("watched_markets") or []
+    if not watched:
+        return
+    now = time.time()
+    due = state.setdefault("monitor_next", {})
+    for m in watched:
+        if now < due.get(m, 0):
+            continue
+        due[m] = now + config.MONITOR_SECONDS
+        try:
+            status, _result, error = tasks.execute_task(
+                {"type": "monitor_market", "payload": {"market": m}}, state
+            )
+            if status == "failed":
+                log("warn", "Monitor {} failed: {}".format(m, error or "unknown"))
+            else:
+                log("info", "Monitored {} (saved to local memory)".format(m))
+        except Exception as exc:  # pragma: no cover - defensive
+            log("warn", "Monitor {} crashed: {}".format(m, type(exc).__name__))
+        # Only ONE market per cycle: a market read blocks for up to the HTTP read
+        # timeout, so processing them one-at-a-time keeps the heartbeat responsive
+        # (and naturally staggers the reads).
+        return
+
+
 def run_cycle(state: Dict[str, Any]) -> None:
-    """Run a single heartbeat + task cycle. Never raises."""
-    meta = {
+    """Run a single heartbeat + task + monitor cycle. Never raises."""
+    meta: Dict[str, Any] = {
         "os": platform.platform(),
         "paused": bool(state.get("paused", False)),
         "uptimeSec": int(max(0, time.time() - state["start_time"])),
+        "backgroundInstalled": config.is_background_installed(),
+        "watched": state.get("watched_markets") or [],
     }
+    mem = _open_memory()
+    if mem:
+        try:
+            st = mem.status()
+            meta["memory"] = {
+                "entries": st.get("entries"),
+                "market_reads": st.get("market_reads"),
+                "markets": st.get("markets"),
+                "newest": st.get("newest"),
+            }
+        except Exception:
+            pass
 
-    resp = api.heartbeat(
-        version=config.VERSION,
-        status="online",
-        meta=meta,
-    )
+    resp = api.heartbeat(version=config.VERSION, status="online", meta=meta)
 
     if not resp.get("ok"):
         status = resp.get("status")
@@ -145,36 +219,23 @@ def run_cycle(state: Dict[str, Any]) -> None:
             state["paused"] = new_paused
             log("info", "Paused state set to {} by backend command".format(new_paused))
 
+    # Learn the live allow-list + which markets this device should watch.
+    allowed = resp.get("allowedMarkets")
+    if isinstance(allowed, list):
+        state["allowed_markets"] = [str(x) for x in allowed if isinstance(x, str)]
+    watched = resp.get("watchedMarkets")
+    if isinstance(watched, list):
+        state["watched_markets"] = [str(x) for x in watched if isinstance(x, str)]
+
+    # Run any queued tasks (in order; a restart is deferred until the end).
     task_list = resp.get("tasks")
-    if not isinstance(task_list, list) or not task_list:
-        return
+    if isinstance(task_list, list) and task_list:
+        log("info", "Received {} task(s)".format(len(task_list)))
+        for task in task_list:
+            _run_one_task(task, state)
 
-    log("info", "Received {} task(s)".format(len(task_list)))
-
-    # Execute tasks in order. A restart is deferred until after its result is
-    # posted (and until after the current batch, so we don't drop queued work).
-    for task in task_list:
-        if not isinstance(task, dict):
-            continue
-        task_id = task.get("id")
-        task_type = task.get("type", "?")
-        if not isinstance(task_id, str) or not task_id:
-            log("warn", "Skipping task with no id (type={})".format(task_type))
-            continue
-
-        log("info", "Executing task {} (type={})".format(task_id, task_type))
-        status, result, error = tasks.execute_task(task, state)
-
-        if status == "failed":
-            log("warn", "Task {} failed: {}".format(task_id, error or "unknown"),
-                forward=True)
-
-        res = api.report_result(task_id, status, result=result, error=error)
-        if not res.get("ok"):
-            log("warn", "Could not post result for {}: {}".format(
-                task_id, res.get("error", "unknown")))
-        else:
-            log("info", "Result posted for {} ({})".format(task_id, status))
+    # Background monitoring of watched markets (local memory only).
+    _monitor_watched(state)
 
     # Handle a deferred restart request now that all results are posted.
     if state.get("restart_requested"):
@@ -205,6 +266,11 @@ def main() -> int:
         "start_time": time.time(),
         "version": config.VERSION,
         "restart_requested": False,
+        # Markets: the backend sends the live lists on each heartbeat; these are
+        # only the safe starting values before the first heartbeat.
+        "allowed_markets": list(config.ALLOWED_MARKETS),
+        "watched_markets": [],
+        "monitor_next": {},
     }
 
     log("info", "Paired. Entering main loop (heartbeat every {}s).".format(
