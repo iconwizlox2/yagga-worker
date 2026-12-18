@@ -28,7 +28,9 @@ param(
     # Where to clone the repo if the local worker/ folder is not present.
     [string]$TargetDir = (Join-Path $env:USERPROFILE "yagga"),
     # Git repository used only when a local worker/ folder is not found.
-    [string]$RepoUrl = "https://github.com/iconwizlox2/yagga.git",
+    # Must be the PUBLIC worker repo: the website repo is private, so cloning it
+    # on the trader's machine fails or prompts for credentials they do not have.
+    [string]$RepoUrl = "https://github.com/iconwizlox2/yagga-worker.git",
     # Name of the Scheduled Task.
     [string]$TaskName = "YaggaWorker"
 )

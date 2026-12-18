@@ -599,7 +599,7 @@ _HANDLERS = {
     "clear_old_memory": _task_clear_old_memory,
     # aliases the spec names explicitly
     "check_tradingview_status": _task_check_tradingview,
-    "open_tradingview_chart": _task_open_tradingview,
+    "open_tradingview_chart": _task_open_market,  # market-validated (whitelist re-check)
 }
 
 
